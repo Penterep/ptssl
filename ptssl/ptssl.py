@@ -114,7 +114,17 @@ class PtSSL:
         without encryption. The mode in which encryption is offered is stored in helpers.encryption,
         if encryption is not offered it stays None and None is returned. None is returned also when
         only the ENCRYPT test is requested and testssl does not have to be run.
+
+        URL with plain HTTP scheme means that encryption is not offered. Only availability of the
+        target is checked (ends with error if it is not available) and testssl is not run
+        (--protocol, --starttls and --implicittls are ignored then).
         """
+        if domain.lower().startswith("http://"):
+            parsed = urlparse(domain)
+            self._connect(parsed.hostname, self.args.port or parsed.port or 80).close()
+            ptprint("The provided URL uses plain HTTP, encryption is not offered", "WARNING", not self.args.json)
+            return None
+
         spinner_label = [None]
 
         def spinner_func(stop_event):
@@ -252,12 +262,7 @@ class PtSSL:
         except ssl.SSLWantReadError:
             pass  # ClientHello is ready in outgoing buffer
 
-        try:
-            sock = socket.create_connection((host, port), timeout=10)
-        except OSError as e:
-            self.ptjsonlib.end_error(f"Cannot connect to {host}:{port}", details=str(e), condition=self.args.json)
-
-        with sock:
+        with self._connect(host, port) as sock:
             try:
                 sock.sendall(outgoing.read())
                 reply = sock.recv(1)
@@ -269,6 +274,19 @@ class PtSSL:
         if not reply or reply[0] & 0x80:
             return None
         return False
+
+    def _connect(self, host: str, port: int) -> socket.socket:
+        """
+        Opens TCP connection to the service, so it is verified that the target exists and is available.
+        Ends with error if it is not possible to connect to the service.
+
+        Returns:
+            Connected socket, the caller is responsible for closing it.
+        """
+        try:
+            return socket.create_connection((host, port), timeout=10)
+        except OSError as e:
+            self.ptjsonlib.end_error(f"Cannot connect to {host}:{port}", details=str(e), condition=self.args.json)
 
     def _execute_testssl_run(self, target: str, cache_dir: str, starttls_protocol: str = None):
         """
@@ -534,11 +552,6 @@ def parse_args() -> argparse.Namespace:
         sys.exit(0)
 
     args = parser.parse_args()
-
-    if args.domain.startswith("http://"):
-        ptjsonlib.PtJsonLib().end_error("The provided URL uses plain HTTP, which is not secured by SSL/TLS.",
-        details="This tool is designed to test SSL/TLS configurations on HTTPS (SSL-secured) endpoints only.",
-        condition=args.json)
 
     if args.protocol and not args.port:
         ptjsonlib.PtJsonLib().end_error("--protocol requires --port to be specified.", condition=args.json)
