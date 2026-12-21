@@ -24,8 +24,16 @@ class BVT:
 
     It consumes the JSON output from testssl and check for basic vulnerabilities.
     """
-    VULN_SEC_LEN = 21
-    ERROR_NUM = -1
+    # IDs of the vulnerability checks in testssl JSON output (testssl.sh 3.2), in the order testssl runs them.
+    # Which of them are present depends on the target (e.g. BEAST_CBC_* only with SSLv3/TLS 1.0 offered,
+    # starttls_injection only with STARTTLS), so the section can't be read by a fixed length.
+    # Hints of other findings (DROWN_hint, LOGJAM-common_primes) are not tested on their own.
+    VULN_IDS = (
+        "heartbleed", "CCS", "ticketbleed", "ROBOT", "secure_renego", "secure_client_renego",
+        "CRIME_TLS", "BREACH", "POODLE_SSL", "fallback_SCSV", "SWEET32", "FREAK", "DROWN",
+        "LOGJAM", "BEAST_CBC_SSL3", "BEAST_CBC_TLS1", "BEAST", "LUCKY13", "winshock", "RC4",
+        "starttls_injection",
+    )
 
     def __init__(self, args: object, ptjsonlib: object, helpers: object, testssl_result: dict) -> None:
         self.args = args
@@ -33,34 +41,32 @@ class BVT:
         self.helpers = helpers
         self.testssl_result = testssl_result
 
-    def _find_section_bv(self) -> int:
+    def _find_vuln_items(self) -> list:
         """
-        Runs through JSON file and finds strat of cipher section.
+        Returns items of the vulnerability checks (IDs from VULN_IDS) from testssl JSON output, in testssl order.
+        Only the first occurrence of each ID is used (output may contain results for more IPs of the target).
         """
-        id_number = 0
+        items, seen = [], set()
         for item in self.testssl_result:
-            if item["id"] == "heartbleed":
-                return id_number
-            id_number += 1
-        return self.ERROR_NUM
+            if item["id"] in self.VULN_IDS and item["id"] not in seen:
+                seen.add(item["id"])
+                items.append(item)
+        return items
 
     def _print_test_result(self) -> None:
         """
-        Finds starting id of vulnerability section.
-        Goes through the section and prints out vulnerabilities.
+        Finds items of the vulnerability checks.
+        Goes through them and prints out vulnerabilities.
         1) OK
         2) INFO - prints warning information
         3) VULN - prints out vulnerabilities
         """
-        id_section = self._find_section_bv()
-        if id_section == self.ERROR_NUM:
+        vuln_items = self._find_vuln_items()
+        if not vuln_items:
             ptprint("testssl could not provide vulnerability section", "WARNING", not self.args.json, indent=4)
             return
 
-        for item in self.testssl_result[id_section:id_section + self.VULN_SEC_LEN]:
-            if item["id"] == "DROWN_hint" or item["id"] == "LOGJAM-common_primes":
-                continue
-
+        for item in vuln_items:
             # Lookup name/description (fallback to raw ID)
             desc_entry = DESCRIPTION_MAP.get(item["id"], {})
             display_name = desc_entry.get("name", item["id"])
