@@ -25,6 +25,7 @@ import shutil
 import itertools
 import time
 import json
+import re
 import hashlib
 import socket
 import ssl
@@ -54,6 +55,9 @@ MODULE_ORDER = ["encrypt", "tsd", "alt", "pt", "alg", "sa", "pct", "ct", "fst", 
 # testssl findings meaning that the target does not offer encryption (implicit TLS or STARTTLS)
 NO_ENCRYPTION_FINDINGS = ["doesn't seem to be a TLS/SSL enabled server", "No STARTTLS found in handshake"]
 NOT_ENCRYPTED = "not_encrypted"
+
+# Terminal escape sequences (colors, cursor movement, charset selection) in testssl output
+ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[@-Z\\-_])")
 
 
 class PtSSL:
@@ -296,6 +300,11 @@ class PtSSL:
 
         The information that encryption is not offered is cached as well,
         so other runs return it right away instead of waiting for testssl again.
+
+        Output of testssl is always added to the JSON log (results.log), with -vv (without -j)
+        it is printed to the console as well. The output is cached together with the result,
+        so the log is filled also when the result is loaded from cache (cached result without
+        cached output is not used and testssl is run again).
         """
         CACHE_EXPIRY_SECONDS = 30 * 60
 
@@ -303,21 +312,32 @@ class PtSSL:
         hash_name = hashlib.md5(cache_key.encode("utf-8")).hexdigest()
         final_cache_file = os.path.join(cache_dir, f"{hash_name}.json")
         no_encryption_file = os.path.join(cache_dir, f"{hash_name}.noenc")
+        output_file = os.path.join(cache_dir, f"{hash_name}.log")
         temp_cache_file = os.path.join(cache_dir, f"{hash_name}_{uuid.uuid4().hex}.tmp")
 
         with self.acquire_testssl_lock(cache_key, cache_dir):
-            if os.path.exists(final_cache_file):
+            cached_output = None
+            try:
+                with open(output_file, "r", errors="replace") as f:
+                    cached_output = f.read()
+            except OSError:
+                pass
+
+            if cached_output is not None and os.path.exists(final_cache_file):
                 try:
                     if (time.time() - os.path.getmtime(final_cache_file)) <= CACHE_EXPIRY_SECONDS:
                         with open(final_cache_file, "r") as f:
-                            return json.load(f)
+                            data = json.load(f)
+                        self._use_cached_output(cached_output, starttls_protocol)
+                        return data
                 except Exception:
                     try:
                         os.remove(final_cache_file)
                     except Exception:
                         pass
 
-            if os.path.exists(no_encryption_file) and (time.time() - os.path.getmtime(no_encryption_file)) <= CACHE_EXPIRY_SECONDS:
+            if cached_output is not None and os.path.exists(no_encryption_file) and (time.time() - os.path.getmtime(no_encryption_file)) <= CACHE_EXPIRY_SECONDS:
+                self._use_cached_output(cached_output, starttls_protocol)
                 return NOT_ENCRYPTED
 
             if os.path.exists(temp_cache_file):
@@ -332,14 +352,8 @@ class PtSSL:
                 cmd += ["--starttls", starttls_protocol]
             cmd.append(target)
 
-            subprocess.run(
-                cmd,
-                check=False,
-                bufsize=1,
-                universal_newlines=True,
-                stdout=sys.stdout if self.args.verbose else subprocess.DEVNULL,
-                stderr=sys.stderr if self.args.verbose else subprocess.PIPE
-            )
+            output = self._run_testssl_process(cmd)
+            self._add_testssl_output_to_log(output, starttls_protocol)
 
             try:
                 if not os.path.exists(temp_cache_file) or os.path.getsize(temp_cache_file) == 0:
@@ -347,10 +361,15 @@ class PtSSL:
                 with open(temp_cache_file, "r") as f:
                     data = json.load(f)
                 if any(text in entry.get("finding", "") for entry in data for text in NO_ENCRYPTION_FINDINGS):
+                    # Output is written before the result, so cached result always has its output
+                    with open(output_file, "w") as f:
+                        f.write(output)
                     open(no_encryption_file, "w").close()
                     return NOT_ENCRYPTED
                 if any(entry.get("id") == "scanTime" and "Scan interrupted" in entry.get("finding", "") for entry in data):
                     return None
+                with open(output_file, "w") as f:
+                    f.write(output)
                 os.replace(temp_cache_file, final_cache_file)
                 return data
             except Exception:
@@ -362,6 +381,43 @@ class PtSSL:
                         os.remove(temp_cache_file)
                     except Exception:
                         pass
+
+    def _run_testssl_process(self, cmd: list) -> str:
+        """
+        Runs testssl and returns its whole output (stdout and stderr).
+        With -vv (without -j) the output is printed to the console while testssl is running.
+        """
+        print_output = self.args.verbose and not self.args.json
+        lines = []
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              bufsize=1, universal_newlines=True, errors="replace") as process:
+            try:
+                for line in process.stdout:
+                    lines.append(line)
+                    if print_output:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                process.wait()
+            except BaseException:
+                process.kill()
+                raise
+        return "".join(lines)
+
+    def _use_cached_output(self, output: str, starttls_protocol: str = None) -> None:
+        """Uses cached testssl output as if testssl was run: prints it with -vv (without -j) and adds it to the JSON log."""
+        if self.args.verbose and not self.args.json:
+            sys.stdout.write(output)
+            sys.stdout.flush()
+        self._add_testssl_output_to_log(output, starttls_protocol)
+
+    def _add_testssl_output_to_log(self, output: str, starttls_protocol: str = None) -> None:
+        """
+        Adds testssl output to the JSON log (results.log) under a header with the mode of the run.
+        Colors and other escape sequences are removed, lines are separated by \\r\\n.
+        """
+        header = f"testssl.sh ({'STARTTLS' if starttls_protocol else 'implicit TLS'})"
+        text = ANSI_ESCAPE.sub("", output).strip("\r\n")
+        self.ptjsonlib.add_to_log("\r\n".join([header, *(line.rstrip() for line in text.splitlines())]))
 
     @contextmanager
     def acquire_testssl_lock(self, domain: str, cache_dir: str):
