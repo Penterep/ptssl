@@ -125,8 +125,12 @@ class PtSSL:
         """
         if domain.lower().startswith("http://"):
             parsed = urlparse(domain)
-            self._connect(parsed.hostname, self.args.port or parsed.port or 80).close()
+            host, port = parsed.hostname, self.args.port or parsed.port or 80
+            self._connect(host, port).close()
             ptprint("The provided URL uses plain HTTP, encryption is not offered", "WARNING", not self.args.json)
+            self.helpers.encryption_poc.append(self.helpers.ptssl_poc(
+                "Encryption", f"The provided URL uses plain HTTP, connection to {host}:{port} is not encrypted",
+                f"URL: {domain}"))
             return None
 
         spinner_label = [None]
@@ -255,6 +259,8 @@ class PtSSL:
             True if the service replies with a TLS record (handshake or alert),
             False if it replies with plaintext (e.g. service banner or HTTP error),
             None if it can't be decided (no reply, timeout, binary reply), then testssl decides.
+
+        When the reply is plaintext, its first line is added to the PoC of the encryption check.
         """
         outgoing = ssl.MemoryBIO()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -266,17 +272,36 @@ class PtSSL:
         except ssl.SSLWantReadError:
             pass  # ClientHello is ready in outgoing buffer
 
+        MAX_REPLY_LEN = 512
+
         with self._connect(host, port) as sock:
             try:
                 sock.sendall(outgoing.read())
-                reply = sock.recv(1)
+                reply = sock.recv(MAX_REPLY_LEN)
             except OSError:
                 return None
 
-        if reply in (b"\x15", b"\x16"):
-            return True
-        if not reply or reply[0] & 0x80:
-            return None
+            if reply[:1] in (b"\x15", b"\x16"):
+                return True
+            if not reply or reply[0] & 0x80:
+                return None
+
+            # Plaintext reply, read the rest of its first line for the PoC
+            try:
+                sock.settimeout(2)
+                while b"\n" not in reply and len(reply) < MAX_REPLY_LEN:
+                    chunk = sock.recv(MAX_REPLY_LEN - len(reply))
+                    if not chunk:
+                        break
+                    reply += chunk
+            except OSError:
+                pass
+
+        first_line = reply.split(b"\n", 1)[0].decode("utf-8", errors="replace").strip()
+        first_line = "".join(ch if ch.isprintable() else "?" for ch in first_line)
+        self.helpers.encryption_poc.append(self.helpers.ptssl_poc(
+            "Encryption", f"TLS ClientHello sent to {host}:{port} was answered in plaintext",
+            f"Reply: {first_line}"))
         return False
 
     def _connect(self, host: str, port: int) -> socket.socket:
@@ -298,8 +323,8 @@ class PtSSL:
         Returns parsed JSON dict on success, NOT_ENCRYPTED if the target does not offer
         encryption, or None on failure.
 
-        The information that encryption is not offered is cached as well,
-        so other runs return it right away instead of waiting for testssl again.
+        The information that encryption is not offered is cached as well (with the testssl finding
+        used as PoC), so other runs return it right away instead of waiting for testssl again.
 
         Output of testssl is always added to the JSON log (results.log), with -vv (without -j)
         it is printed to the console as well. The output is cached together with the result,
@@ -337,8 +362,16 @@ class PtSSL:
                         pass
 
             if cached_output is not None and os.path.exists(no_encryption_file) and (time.time() - os.path.getmtime(no_encryption_file)) <= CACHE_EXPIRY_SECONDS:
-                self._use_cached_output(cached_output, starttls_protocol)
-                return NOT_ENCRYPTED
+                # Cached testssl finding is needed for the PoC, without it (older cache) testssl is run again
+                try:
+                    with open(no_encryption_file, "r") as f:
+                        no_encryption_entry = json.load(f)
+                except Exception:
+                    no_encryption_entry = None
+                if no_encryption_entry:
+                    self._use_cached_output(cached_output, starttls_protocol)
+                    self.helpers.encryption_poc.append(self.helpers.testssl_poc(no_encryption_entry))
+                    return NOT_ENCRYPTED
 
             if os.path.exists(temp_cache_file):
                 try:
@@ -360,11 +393,15 @@ class PtSSL:
                     return None
                 with open(temp_cache_file, "r") as f:
                     data = json.load(f)
-                if any(text in entry.get("finding", "") for entry in data for text in NO_ENCRYPTION_FINDINGS):
+                no_encryption_entry = next((entry for entry in data
+                                            if any(text in entry.get("finding", "") for text in NO_ENCRYPTION_FINDINGS)), None)
+                if no_encryption_entry:
                     # Output is written before the result, so cached result always has its output
                     with open(output_file, "w") as f:
                         f.write(output)
-                    open(no_encryption_file, "w").close()
+                    with open(no_encryption_file, "w") as f:
+                        json.dump(no_encryption_entry, f)
+                    self.helpers.encryption_poc.append(self.helpers.testssl_poc(no_encryption_entry))
                     return NOT_ENCRYPTED
                 if any(entry.get("id") == "scanTime" and "Scan interrupted" in entry.get("finding", "") for entry in data):
                     return None

@@ -67,14 +67,16 @@ class PT:
             if item["id"] in ["TLS1_3"] and item["severity"] not in ["OK"]:
                 ptprint(f"{display_name:<43}  {item['finding']}", "WARNING", not self.args.json, indent=4)
                 self.ptjsonlib.add_vulnerability(
-                    f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}"
+                    f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}",
+                    poc=self.helpers.testssl_poc(item)
                 )
             elif item["severity"] in ["OK"] or item["severity"] in ["INFO"]:
                 ptprint(f"{display_name:<43}  {item['finding']}", "OK", not self.args.json, indent=4)
             else:
                 ptprint(f"{display_name:<43}  {item['finding']}", "VULN", not self.args.json, indent=4)
                 self.ptjsonlib.add_vulnerability(
-                    f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}"
+                    f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}",
+                    poc=self.helpers.testssl_poc(item)
                 )
 
             # Optional verbose description

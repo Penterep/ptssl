@@ -79,6 +79,9 @@ class ALG:
         secure_algs = []
         weak_algs = []
         bad_order_protocols = []
+        # testssl items used as PoC: weak ciphers, and cipher order of protocols with bad order
+        weak_items = []
+        bad_order_items = []
 
         current = id_section
         for i in range(len(self.cert_list)):
@@ -92,6 +95,7 @@ class ALG:
             item = self.testssl_result[current]
 
             ptprint(f"{self.cert_print_list[i]}  order:{item['finding']}", item['severity'], not self.args.json, indent=4)
+            protocol_items = [item]
             current += 1
             if current >= len(self.testssl_result):
                 break
@@ -101,6 +105,7 @@ class ALG:
             bad_order = False
             while not item["id"].startswith("cipherorder") and not item["id"].startswith("cipher_order"):
                 if item["id"].startswith("cipher-"):
+                    protocol_items.append(item)
                     alg_name = item['finding'].split(maxsplit=2)[2].split()[0]
                     if item["severity"] == "OK":
                         ptprint(f"{alg_name}", "OK", not self.args.json, indent=8)
@@ -110,6 +115,7 @@ class ALG:
                     else:
                         ptprint(f"{alg_name}", "WARNING", not self.args.json, indent=8)
                         weak_algs.append(alg_name)
+                        weak_items.append(item)
                         seen_weak = True
                 current += 1
                 if current >= len(self.testssl_result):
@@ -118,6 +124,7 @@ class ALG:
 
             if bad_order:
                 bad_order_protocols.append(self.cert_print_list[i])
+                bad_order_items.extend(protocol_items)
 
             if item["id"].startswith("cipherorder"):
                 current += 1
@@ -130,13 +137,13 @@ class ALG:
                 description += "\r\n"
             description += "Insecure algorithms: " + ", ".join(weak_algs)
             self.ptjsonlib.add_properties({"description": description})
-            self.ptjsonlib.add_vulnerability("PTV-WEB-CRYPT-ALGWEAK")
+            self.ptjsonlib.add_vulnerability("PTV-WEB-CRYPT-ALGWEAK", poc=self.helpers.testssl_poc(*weak_items))
 
         if bad_order_protocols:
             protocols_str = ", ".join(bad_order_protocols)
             ptprint(f"Weak cipher precedes stronger cipher in server preference order ({protocols_str})",
                     "VULN", not self.args.json, indent=4)
-            self.ptjsonlib.add_vulnerability("PTV-WEB-CRYPT-ALGORDER")
+            self.ptjsonlib.add_vulnerability("PTV-WEB-CRYPT-ALGORDER", poc=self.helpers.testssl_poc(*bad_order_items))
         return
 
 

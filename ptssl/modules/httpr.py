@@ -37,16 +37,22 @@ class HTTPR:
             ptprint(f"Error retrieving response for HTTPR test", "ERROR", not self.args.json, indent=4)
             return
 
+        # PoC detail: the response the finding is based on
+        response_info = f"Response of {http_url}: {response.status_code} {response.reason or ''}".strip()
+
         if response.is_redirect:
             if response.status_code in [301, 308]:
                 ptprint(f"{'HTTP redirect to HTTPS':<43}  OK", "OK", not self.args.json, indent=4)
 
             elif response.status_code in [302, 303, 307]:
                 ptprint(f"{'HTTP redirect to HTTPS':<43}  temporary (not fully secured)", "WARNING", not self.args.json, indent=4)
-                self.ptjsonlib.add_vulnerability(f'PTV-WEB-CRYPT-REDIRSC')
+                self.ptjsonlib.add_vulnerability(f'PTV-WEB-CRYPT-REDIRSC', poc=self.helpers.ptssl_poc(
+                    "HTTP redirect to HTTPS", "temporary (not fully secured)",
+                    response_info, f"Location: {response.headers.get('location', '')}"))
         else:
             ptprint(f"{'HTTP redirect to HTTPS':<43}  no redirection", "VULN", not self.args.json, indent=4)
-            self.ptjsonlib.add_vulnerability(f'PTV-WEB-CRYPT-REDIR')
+            self.ptjsonlib.add_vulnerability(f'PTV-WEB-CRYPT-REDIR', poc=self.helpers.ptssl_poc(
+                "HTTP redirect to HTTPS", "no redirection", response_info))
 
 
 def run(args, ptjsonlib, helpers, testssl_result):

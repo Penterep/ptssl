@@ -116,12 +116,13 @@ class TSD:
                     is_expired = datetime.strptime(item['finding'], "%Y-%m-%d %H:%M") < datetime.now() # Check if cert is expired
                     ptprint(f"{display_name:<43}  {item['finding']}", "WARNING" if not is_expired else "VULN", not self.args.json, indent=4)
                     if is_expired:
-                        self.ptjsonlib.add_vulnerability(f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}")
+                        self.ptjsonlib.add_vulnerability(f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}", poc=self.helpers.testssl_poc(item))
                 else:
                     ptprint(f"{display_name:<43}  {item['finding']}", "VULN", not self.args.json, indent=4)
                     cert_vuln_counter += 1
                     self.ptjsonlib.add_vulnerability(
-                        f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}"
+                        f"PTV-WEB-MISC-{''.join(ch for ch in item['id'] if ch.isalnum()).upper()}",
+                        poc=self.helpers.testssl_poc(item)
                     )
 
             # Optional verbose description

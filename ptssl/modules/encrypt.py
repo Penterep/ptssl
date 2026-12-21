@@ -22,7 +22,8 @@ class ENCRYPT:
     """
     ENCRYPT checks whether the service offers encryption.
 
-    The encryption is detected by ptssl before the testssl scan and passed in helpers.encryption.
+    The encryption is detected by ptssl before the testssl scan and passed in helpers.encryption,
+    PoC of the detection (ptssl check and/or testssl finding) is passed in helpers.encryption_poc.
     """
 
     def __init__(self, args: object, ptjsonlib: object, helpers: object, testssl_result: dict) -> None:
@@ -46,7 +47,7 @@ class ENCRYPT:
             ptprint(f"{display_name:<43}  offered ({self.helpers.encryption})", "OK", not self.args.json, indent=4)
         else:
             ptprint(f"{display_name:<43}  not offered", "VULN", not self.args.json, indent=4)
-            self.ptjsonlib.add_vulnerability("PTV-SVC-CRYPT-MISS")
+            self.ptjsonlib.add_vulnerability("PTV-SVC-CRYPT-MISS", poc="\r\n\r\n".join(self.helpers.encryption_poc) or None)
 
         # Optional verbose description
         if self.args.verbose and "description" in desc_entry:

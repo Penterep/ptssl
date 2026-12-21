@@ -40,9 +40,12 @@ class HSTS:
             http_url = "http://" + self.args.domain.split("://")[-1]
             response = self.helpers.http_client.send_request(http_url, allow_redirects=True, timeout=10, max_retries=0)
             hsts_header = response.headers.get("strict-transport-security", None)
+            self.response_info = f"Response of {response.url}: {response.status_code} {response.reason or ''}".strip()
             if not hsts_header:
                 ptprint(f"{'Strict-Transport-Security header':<44} not offered", "VULN", not self.args.json, indent=4)
-                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSMIS")
+                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSMIS", poc=self.helpers.ptssl_poc(
+                    "Strict-Transport-Security header", "not offered", self.response_info,
+                    "Strict-Transport-Security header is missing in the response"))
             else:
                 ptprint(f"{'Strict-Transport-Security header':<44} offered", "OK", not self.args.json, indent=4)
                 self.parse_hsts_header(hsts_header)
@@ -78,15 +81,20 @@ class HSTS:
         else:
             ptprint(f"missing max-age", "VULN", not self.args.json, indent=4)
 
+        # PoC details: the response and the header the finding is based on
+        poc_details = (self.response_info, f"Strict-Transport-Security: {header_value}")
+
         # Print max-age
         if self.attribs["max-age"]:
             value = self.attribs["max-age"]
             if value < 2592000:
                 ptprint(f"{'max-age':<44} value is too small ({self.attribs['max-age']}), recommended value least 31536000", "VULN", not self.args.json, indent=4)
-                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSINV")
+                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSINV", poc=self.helpers.ptssl_poc(
+                    "max-age", f"value is too small ({value}), recommended value least 31536000", *poc_details))
             elif value < 31536000:
                 ptprint(f"{'max-age':<44} value is smaller than recommended ({self.attribs['max-age']}), recommended value least 31536000", "VULN", not self.args.json, indent=4)
-                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSINV")
+                self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSINV", poc=self.helpers.ptssl_poc(
+                    "max-age", f"value is smaller than recommended ({value}), recommended value least 31536000", *poc_details))
             else:
                 ptprint(f"{'max-age':<44} value offered ({self.attribs['max-age']})", "OK", not self.args.json, indent=4)
 
@@ -98,13 +106,15 @@ class HSTS:
             ptprint(f"{'preload':<44} offered", "OK", not self.args.json, indent=4)
         else:
             ptprint(f"{'preload':<44} not offered", "VULN", not self.args.json, indent=4)
-            self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSPL")
+            self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSPL", poc=self.helpers.ptssl_poc(
+                "preload", "not offered", *poc_details))
 
         if self.attribs["includeSubDomains"]:
             ptprint(f"{'includeSubdomains':<44} offered", "OK", not self.args.json, indent=4)
         else:
             ptprint(f"{'includeSubdomains':<44} not offered", "VULN", not self.args.json, indent=4)
-            self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSSD")
+            self.ptjsonlib.add_vulnerability("PTV-WEB-HTTP-HSTSSD", poc=self.helpers.ptssl_poc(
+                "includeSubdomains", "not offered", *poc_details))
 
 def run(args, ptjsonlib, helpers, testssl_result):
     """Entry point for running the HSTS module (HTTP Strict Transport Security Test)."""
